@@ -32,10 +32,10 @@ export const COLORS = {
     card: '#FFFFFF',
   },
   dark: {
-    background: '#0E0E10',
+    background: '#3A3A3A',
     text: '#FFFFFF',
     accent: '#FF5500',
-    secondary: '#8E8E93',
-    card: '#1C1C1E',
+    secondary: '#D0D0D0',
+    card: '#2A2A2A',
   },
 };

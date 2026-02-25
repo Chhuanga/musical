@@ -7,6 +7,10 @@ import {
   TouchableOpacity,
   Dimensions,
   useColorScheme,
+  useWindowDimensions,
+  Linking,
+  Modal,
+  FlatList,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import Animated, {
@@ -16,6 +20,7 @@ import Animated, {
   withRepeat,
   withTiming,
   Easing,
+  cancelAnimation,
 } from 'react-native-reanimated';
 import Slider from '@react-native-community/slider';
 import { useFonts, Outfit_700Bold } from '@expo-google-fonts/outfit';
@@ -30,15 +35,17 @@ import {
   setVolume,
   getMockState,
 } from '@/utils/player';
-import { getCurrentlyPlaying, play, pause, skipToNext, skipToPrevious } from '@/utils/spotify';
-
-const { width, height } = Dimensions.get('window');
-const TURNTABLE_SIZE = width * 0.9;
-const ALBUM_SIZE = TURNTABLE_SIZE * 0.36; // Reduced from 0.6 to 0.36 (40% smaller)
+import { getCurrentlyPlaying, play, pause, skipToNext, skipToPrevious, getAvailableDevices, transferPlayback } from '@/utils/spotify';
 
 export default function PlayerScreen() {
   const colorScheme = useColorScheme();
   const colors = colorScheme === 'dark' ? COLORS.dark : COLORS.light;
+  const { width, height } = useWindowDimensions();
+  const isLandscape = width > height;
+  
+  // Dynamic sizing based on orientation
+  const TURNTABLE_SIZE = isLandscape ? height * 1.2 : width * 0.9;
+  const ALBUM_SIZE = TURNTABLE_SIZE * 0.36 * 1.03;
   
   const [currentTrack, setCurrentTrack] = useState<any>(null);
   const [volume, setVolumeState] = useState(0.8);
@@ -46,6 +53,9 @@ export default function PlayerScreen() {
   const [repeatMode, setRepeatMode] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [progress, setProgress] = useState({ position: 0, duration: 180 });
+  const [showDevices, setShowDevices] = useState(false);
+  const [availableDevices, setAvailableDevices] = useState<any[]>([]);
+  const [refreshingDevices, setRefreshingDevices] = useState(false);
 
   
   // Animation values
@@ -56,59 +66,110 @@ export default function PlayerScreen() {
   const [fontsLoaded] = useFonts({
     Outfit_700Bold,
     DMMono_400Regular,
+    'Gondens': require('../../assets/Gondens-DEMO.otf'),
   });
+
+  const fetchDevices = async () => {
+    setRefreshingDevices(true);
+    try {
+      const resp = await getAvailableDevices();
+      if (resp && resp.devices) {
+        setAvailableDevices(resp.devices);
+      }
+    } catch (e) {
+      console.log('Error fetching devices', e);
+    } finally {
+      setRefreshingDevices(false);
+    }
+  };
+
+  const handleDeviceSelect = async (deviceId: string) => {
+    await transferPlayback(deviceId);
+    setShowDevices(false);
+    setTimeout(fetchCurrentPlayback, 1000);
+  };
+
+  useEffect(() => {
+    if (showDevices) {
+      fetchDevices();
+    }
+  }, [showDevices]);
 
   useEffect(() => {
     if (isPlaying) {
+      // Start continuous rotation from current position
       rotation.value = withRepeat(
-        withTiming(360, { duration: 10000, easing: Easing.linear }),
+        withTiming(rotation.value + 360, { duration: 10000, easing: Easing.linear }),
         -1,
         false
       );
     } else {
-      rotation.value = withTiming(rotation.value);
+      // Stop rotation when paused
+      cancelAnimation(rotation);
     }
   }, [isPlaying]);
 
-  useEffect(() => {
-    // Fetch current playback from Spotify
-    const fetchCurrentPlayback = async () => {
-      try {
-        console.log('Fetching current playback...');
-        const data = await getCurrentlyPlaying();
-        
-        if (data && data.item) {
-          console.log('Got track:', data.item.name);
-          setCurrentTrack({
-            id: data.item.id,
-            title: data.item.name,
-            artist: data.item.artists.map((a: any) => a.name).join(', '),
-            album: data.item.album.name,
-            artwork: data.item.album.images[0]?.url,
-            duration: Math.floor(data.item.duration_ms / 1000),
-          });
-          setIsPlaying(data.is_playing);
-          setProgress({
-            position: Math.floor(data.progress_ms / 1000),
-            duration: Math.floor(data.item.duration_ms / 1000),
-          });
-        } else {
-          console.log('No track playing on Spotify');
-          // Show a message that no track is playing
-          setCurrentTrack(null);
-          setIsPlaying(false);
-        }
-      } catch (error) {
-        console.error('Error fetching playback:', error);
+  // Function to fetch current playback
+  const fetchCurrentPlayback = async () => {
+    try {
+      console.log('Fetching current playback...');
+      const data = await getCurrentlyPlaying();
+      
+      if (data && data.item) {
+        console.log('Got track:', data.item.name);
+        setCurrentTrack({
+          id: data.item.id,
+          title: data.item.name,
+          artist: data.item.artists.map((a: any) => a.name).join(', '),
+          album: data.item.album.name,
+          artwork: data.item.album.images[0]?.url,
+          duration: Math.floor(data.item.duration_ms / 1000),
+        });
+        setIsPlaying(data.is_playing);
+        setProgress({
+          position: Math.floor(data.progress_ms / 1000),
+          duration: Math.floor(data.item.duration_ms / 1000),
+        });
+      } else {
+        console.log('No track playing on Spotify');
+        setCurrentTrack(null);
+        setIsPlaying(false);
       }
-    };
+    } catch (error) {
+      console.error('Error fetching playback:', error);
+    }
+  };
 
-    // Fetch immediately
+  useEffect(() => {
+    // Fetch only once when component mounts
     fetchCurrentPlayback();
-    
-    // Then fetch every 3 seconds to stay updated
-    const interval = setInterval(fetchCurrentPlayback, 3000);
-    
+  }, []);
+
+  // Local progress timer - updates every second when playing
+  useEffect(() => {
+    if (!isPlaying) return;
+
+    const timer = setInterval(() => {
+      setProgress(prev => {
+        const newPosition = prev.position + 1;
+        // When reaching the end, fetch new track info (song might have changed)
+        if (newPosition >= prev.duration) {
+          setTimeout(() => fetchCurrentPlayback(), 500);
+          return prev;
+        }
+        return { ...prev, position: newPosition };
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [isPlaying, progress.duration]);
+
+  
+  useEffect(() => {
+    const interval = setInterval(() => {
+      fetchCurrentPlayback();
+    }, 5000); 
+
     return () => clearInterval(interval);
   }, []);
 
@@ -132,59 +193,52 @@ export default function PlayerScreen() {
       await play();
     }
     
-    // Update immediately instead of waiting for next fetch
-    setIsPlaying(!isPlaying);
+    // Fetch updated state
+    setTimeout(() => fetchCurrentPlayback(), 300);
   };
 
   const handlePrevious = async () => {
-    // Fade effect
     albumOpacity.value = withTiming(0, { duration: 150 }, () => {
       albumOpacity.value = withTiming(1, { duration: 150 });
     });
     
     await skipToPrevious();
-    // Force immediate refresh
-    setTimeout(async () => {
-      const data = await getCurrentlyPlaying();
-      if (data && data.item) {
-        setCurrentTrack({
-          id: data.item.id,
-          title: data.item.name,
-          artist: data.item.artists.map((a: any) => a.name).join(', '),
-          album: data.item.album.name,
-          artwork: data.item.album.images[0]?.url,
-          duration: Math.floor(data.item.duration_ms / 1000),
-        });
-      }
-    }, 500);
+    setTimeout(() => fetchCurrentPlayback(), 500);
   };
 
   const handleNext = async () => {
-    // Fade effect
     albumOpacity.value = withTiming(0, { duration: 150 }, () => {
       albumOpacity.value = withTiming(1, { duration: 150 });
     });
     
     await skipToNext();
-    // Force immediate refresh
-    setTimeout(async () => {
-      const data = await getCurrentlyPlaying();
-      if (data && data.item) {
-        setCurrentTrack({
-          id: data.item.id,
-          title: data.item.name,
-          artist: data.item.artists.map((a: any) => a.name).join(', '),
-          album: data.item.album.name,
-          artwork: data.item.album.images[0]?.url,
-          duration: Math.floor(data.item.duration_ms / 1000),
-        });
-      }
-    }, 500);
+    setTimeout(() => fetchCurrentPlayback(), 500);
   };
 
   const handleVolumeChange = (value: number) => {
     setVolumeState(value);
     setVolume(value);
+  };
+
+  const handleOpenSpotify = async () => {
+    if (!currentTrack || !currentTrack.id) return;
+    
+    // Try to open Spotify app first (scheme: spotify:track:trackId)
+    const spotifyUrl = `spotify:track:${currentTrack.id}`;
+    const webUrl = `https://open.spotify.com/track/${currentTrack.id}`;
+    
+    try {
+      const canOpen = await Linking.canOpenURL(spotifyUrl);
+      if (canOpen) {
+        await Linking.openURL(spotifyUrl);
+      } else {
+        await Linking.openURL(webUrl);
+      }
+    } catch (error) {
+      console.log('Error opening Spotify:', error);
+      // Fallback to web if anything fails
+      await Linking.openURL(webUrl).catch(err => console.error('Failed to open web url:', err));
+    }
   };
 
   const formatTime = (seconds: number) => {
@@ -198,39 +252,44 @@ export default function PlayerScreen() {
   }
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
+    <View style={[styles.container, isLandscape && styles.landscapeContainer, { backgroundColor: colors.background }]}>
+      <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} hidden={true} />
       
-      {/* Orange accent stripe */}
-      <View style={[styles.accentStripe, { backgroundColor: colors.accent }]} />
+      
       
       {/* Turntable Section */}
-      <View style={styles.turntableContainer}>
+      <View style={[styles.turntableContainer, isLandscape && styles.landscapeTurntableContainer, !isLandscape && { height: TURNTABLE_SIZE }]}>
         <Image
-          source={require('@/assets/turntable.png')}
-          style={styles.turntable}
+          source={require('@/assets/turntable2.png')}
+          style={[styles.turntable, { width: TURNTABLE_SIZE, height: TURNTABLE_SIZE }]}
           resizeMode="contain"
         />
         
         {/* Album Art with Glow */}
-        <Animated.View style={[styles.albumContainer, animatedRotation]}>
-          {isPlaying && (
-            <LinearGradient
-              colors={[colors.accent + '80', colors.accent + '00']}
-              style={styles.glow}
+        <Animated.View style={[styles.albumContainer, animatedRotation, { marginLeft: width * 0.01 }]}>
+          <TouchableOpacity onPress={handleOpenSpotify} activeOpacity={0.9} style={{ alignItems: 'center', justifyContent: 'center' }}>
+            {isPlaying && (
+              <LinearGradient
+                colors={[colors.accent + '80', colors.accent + '00']}
+                style={[styles.glow, { width: (ALBUM_SIZE + 40) * 1.05, height: (ALBUM_SIZE + 40) * 1.05, borderRadius: ((ALBUM_SIZE + 40) * 1.05) / 2 }]}
+              />
+            )}
+            <Image
+              source={
+                currentTrack?.artwork
+                  ? { uri: currentTrack.artwork }
+                  : require('@/assets/placeholder-album.png')
+              }
+              style={[styles.albumArt, { width: ALBUM_SIZE, height: ALBUM_SIZE, borderRadius: ALBUM_SIZE / 2 }]}
             />
-          )}
-          <Image
-            source={
-              currentTrack?.artwork
-                ? { uri: currentTrack.artwork }
-                : require('@/assets/placeholder-album.png')
-            }
-            style={styles.albumArt}
-          />
+            {/* Vinyl center hole */}
+            <View style={[styles.vinylHole, { width: ALBUM_SIZE * 0.15, height: ALBUM_SIZE * 0.15, borderRadius: (ALBUM_SIZE * 0.15) / 2 }]} />
+          </TouchableOpacity>
         </Animated.View>
       </View>
 
+      {/* Controls and Info Section */}
+      <View style={[isLandscape && styles.landscapeInfoSection]}>
       {/* Track Info */}
       <View style={styles.trackInfo}>
         <Text style={[styles.trackTitle, { color: colors.text }]}>
@@ -239,6 +298,12 @@ export default function PlayerScreen() {
         <Text style={[styles.artistName, { color: colors.secondary }]}>
           {currentTrack?.artist || 'Unknown Artist'}
         </Text>
+        <TouchableOpacity 
+          onPress={fetchCurrentPlayback}
+          style={styles.refreshButton}
+        >
+          <Text style={[styles.refreshText, { color: colors.secondary }]}>⟳ Refresh</Text>
+        </TouchableOpacity>
       </View>
 
       {/* Progress Bar */}
@@ -289,22 +354,64 @@ export default function PlayerScreen() {
           />
         </TouchableOpacity>
       </View>
-
-      {/* Volume Slider */}
-      <View style={styles.volumeContainer}>
-        <Text style={[styles.volumeIcon, { color: colors.secondary }]}>🔉</Text>
-        <Slider
-          style={styles.volumeSlider}
-          minimumValue={0}
-          maximumValue={1}
-          value={volume}
-          onValueChange={handleVolumeChange}
-          minimumTrackTintColor={colors.accent}
-          maximumTrackTintColor={colors.secondary + '40'}
-          thumbTintColor={colors.accent}
-        />
-        <Text style={[styles.volumeIcon, { color: colors.secondary }]}>🔊</Text>
       </View>
+
+      {/* Device Picker Button */}
+      <TouchableOpacity
+        style={[styles.deviceButton, isLandscape ? { top: 20, right: 20 } : { top: 50, right: 20 }]}
+        onPress={() => setShowDevices(true)}
+      >
+        <Text style={[styles.deviceButtonText, { color: colors.secondary }]}>🎧</Text>
+      </TouchableOpacity>
+
+      {/* Device Picker Modal */}
+      <Modal
+        visible={showDevices}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setShowDevices(false)}
+      >
+        <TouchableOpacity 
+          style={styles.modalOverlay}
+          activeOpacity={1}
+          onPress={() => setShowDevices(false)}
+        >
+          <View style={[styles.modalContent, { backgroundColor: colors.card }]}>
+            <Text style={[styles.modalTitle, { color: colors.text }]}>Select Device</Text>
+            {refreshingDevices ? (
+              <Text style={{color: colors.secondary, textAlign: 'center', margin: 20}}>Loading...</Text>
+            ) : (
+              <FlatList
+                data={availableDevices}
+                keyExtractor={(item) => item.id}
+                renderItem={({ item }) => (
+                  <TouchableOpacity
+                    style={styles.deviceItem}
+                    onPress={() => handleDeviceSelect(item.id)}
+                  >
+                    <Text style={[styles.deviceName, { color: item.is_active ? colors.accent : colors.text }]}>
+                      {item.name} {item.is_active ? '(Active)' : ''}
+                    </Text>
+                    <Text style={[styles.deviceType, { color: colors.secondary }]}>{item.type}</Text>
+                  </TouchableOpacity>
+                )}
+                ListEmptyComponent={
+                  <Text style={{color: colors.secondary, textAlign: 'center', margin: 20}}>
+                    No devices found. Open Spotify on a device to see it here.
+                  </Text>
+                }
+              />
+            )}
+            <TouchableOpacity
+              style={styles.closeButton}
+              onPress={() => setShowDevices(false)}
+            >
+              <Text style={[styles.closeButtonText, { color: colors.text }]}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
     </View>
   );
 }
@@ -314,6 +421,11 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingTop: 50,
     paddingHorizontal: 20,
+  },
+  landscapeContainer: {
+    flexDirection: 'row',
+    paddingTop: 20,
+    paddingHorizontal: 30,
   },
   accentStripe: {
     position: 'absolute',
@@ -325,12 +437,18 @@ const styles = StyleSheet.create({
   turntableContainer: {
     alignItems: 'center',
     justifyContent: 'center',
-    height: height * 0.45,
     marginTop: 20,
   },
+  landscapeTurntableContainer: {
+    flex: 1,
+    marginTop: 0,
+    marginRight: 30,
+  },
+  landscapeInfoSection: {
+    flex: 1,
+    justifyContent: 'center',
+  },
   turntable: {
-    width: TURNTABLE_SIZE,
-    height: TURNTABLE_SIZE,
     position: 'absolute',
   },
   albumContainer: {
@@ -339,15 +457,14 @@ const styles = StyleSheet.create({
   },
   glow: {
     position: 'absolute',
-    width: ALBUM_SIZE + 40,
-    height: ALBUM_SIZE + 40,
-    borderRadius: (ALBUM_SIZE + 40) / 2,
     opacity: 0.5,
   },
-  albumArt: {
-    width: ALBUM_SIZE,
-    height: ALBUM_SIZE,
-    borderRadius: ALBUM_SIZE / 2,
+  albumArt: {},
+  vinylHole: {
+    position: 'absolute',
+    backgroundColor: '#1a1a1a',
+    borderWidth: 1,
+    borderColor: '#000',
   },
   trackInfo: {
     alignItems: 'center',
@@ -356,12 +473,22 @@ const styles = StyleSheet.create({
   },
   trackTitle: {
     fontSize: 28,
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'Gondens',
     textAlign: 'center',
     marginBottom: 8,
   },
   artistName: {
     fontSize: 14,
+    fontFamily: 'DMMono_400Regular',
+    marginBottom: 10,
+  },
+  refreshButton: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    marginTop: 4,
+  },
+  refreshText: {
+    fontSize: 12,
     fontFamily: 'DMMono_400Regular',
   },
   progressContainer: {
@@ -427,16 +554,58 @@ const styles = StyleSheet.create({
   playIcon: {
     fontSize: 32,
   },
-  volumeContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
+  deviceButton: {
+    position: 'absolute',
+    padding: 10,
+    zIndex: 10,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    borderRadius: 20,
   },
-  volumeSlider: {
+  deviceButtonText: {
+    fontSize: 24,
+  },
+  modalOverlay: {
     flex: 1,
-    marginHorizontal: 10,
+    backgroundColor: 'rgba(0,0,0,0.8)',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  volumeIcon: {
+  modalContent: {
+    width: '80%',
+    maxHeight: '60%',
+    borderRadius: 20,
+    padding: 20,
+    elevation: 10,
+  },
+  modalTitle: {
     fontSize: 20,
+    fontWeight: 'bold',
+    marginBottom: 15,
+    textAlign: 'center',
+    fontFamily: 'Gondens',
+  },
+  deviceItem: {
+    paddingVertical: 15,
+    borderBottomWidth: 1,
+    borderBottomColor: '#333',
+  },
+  deviceName: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    marginBottom: 4,
+  },
+  deviceType: {
+    fontSize: 12,
+  },
+  closeButton: {
+    marginTop: 20,
+    alignItems: 'center',
+    padding: 10,
+    backgroundColor: '#333',
+    borderRadius: 10,
+  },
+  closeButtonText: {
+    fontSize: 16,
+    fontWeight: 'bold',
   },
 });

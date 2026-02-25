@@ -181,3 +181,31 @@ export async function skipToPrevious() {
     return false;
   }
 }
+
+export async function getAvailableDevices() {
+  return spotifyFetch('/me/player/devices');
+}
+
+export async function transferPlayback(deviceId: string) {
+  try {
+    const token = await getAccessToken();
+    if (!token) return false;
+
+    await fetch(`${SPOTIFY_CONFIG.endpoints.api}/me/player`, {
+      method: 'PUT',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        device_ids: [deviceId],
+        play: true,
+      }),
+    });
+    
+    return true;
+  } catch (error) {
+    console.error('Error transferring playback:', error);
+    return false;
+  }
+}

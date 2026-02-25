@@ -1,5 +1,4 @@
-// Mock player for Expo Go - react-native-track-player requires custom dev build
-// For production, use a custom development build with EAS Build
+// Player state management for Spotify remote control
 
 let isSetup = false;
 let mockState = {
@@ -13,7 +12,7 @@ let mockState = {
 
 export async function setupPlayer() {
   if (isSetup) return;
-  console.log('Mock player setup - react-native-track-player requires custom dev build');
+  console.log('Player initialized for Spotify remote control');
   isSetup = true;
 }
 

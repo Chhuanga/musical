@@ -10,11 +10,8 @@ export default function TabLayout() {
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: colors.accent,
-        tabBarInactiveTintColor: colors.secondary,
         tabBarStyle: {
-          backgroundColor: colors.background,
-          borderTopColor: colors.secondary + '20',
+          display: 'none',
         },
       }}
     >

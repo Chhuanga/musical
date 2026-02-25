@@ -3,7 +3,7 @@
     "name": "MusicPlayer",
     "slug": "musicplayer",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "scheme": "musicplayer",
@@ -19,8 +19,8 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.yourcompany.musicplayer",
       "infoPlist": {
-        "UIBackgroundModes": [
-          "audio"
+        "LSApplicationQueriesSchemes": [
+          "spotify"
         ]
       }
     },
@@ -29,11 +29,7 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#F2F0EC"
       },
-      "package": "com.yourcompany.musicplayer",
-      "permissions": [
-        "android.permission.FOREGROUND_SERVICE",
-        "android.permission.WAKE_LOCK"
-      ]
+      "package": "com.yourcompany.musicplayer"
     },
     "web": {
       "favicon": "./assets/favicon.png"

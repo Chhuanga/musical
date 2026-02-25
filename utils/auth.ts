@@ -8,10 +8,10 @@ import { SPOTIFY_CONFIG } from '@/constants/config';
 WebBrowser.maybeCompleteAuthSession();
 
 const STORAGE_KEYS = {
-  ACCESS_TOKEN: '@spotify_access_token',
-  REFRESH_TOKEN: '@spotify_refresh_token',
-  EXPIRES_AT: '@spotify_expires_at',
-  CODE_VERIFIER: '@spotify_code_verifier',
+  ACCESS_TOKEN: 'spotify_access_token',
+  REFRESH_TOKEN: 'spotify_refresh_token',
+  EXPIRES_AT: 'spotify_expires_at',
+  CODE_VERIFIER: 'spotify_code_verifier',
 };
 
 // Generate code verifier and challenge for PKCE
@@ -67,11 +67,8 @@ export async function login() {
       window.location.href = authUrl;
       return true; // The page will redirect, so return immediately
     } else {
-      // On native platforms, use AuthSession.startAsync
-      const result = await AuthSession.startAsync({
-        authUrl,
-        returnUrl: redirectUri,
-      });
+      // On native platforms, use WebBrowser.openAuthSessionAsync
+      const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUri);
 
       if (result.type === 'success' && result.url) {
         // Parse the code from the URL
@@ -93,33 +90,41 @@ export async function login() {
 
 async function exchangeCodeForToken(code: string, codeVerifier: string, redirectUri: string) {
   console.log('Exchanging code for token...');
-  const response = await fetch(SPOTIFY_CONFIG.endpoints.token, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: new URLSearchParams({
-      client_id: SPOTIFY_CONFIG.clientId,
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: redirectUri,
-      code_verifier: codeVerifier,
-    }).toString(),
-  });
+  try {
+    const response = await fetch(SPOTIFY_CONFIG.endpoints.token, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        client_id: SPOTIFY_CONFIG.clientId,
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: codeVerifier,
+      }).toString(),
+    });
 
-  const data = await response.json();
-  console.log('Token response:', data.error ? data : 'Token received');
-  
-  if (data.access_token) {
-    const expiresAt = Date.now() + data.expires_in * 1000;
-    await AsyncStorage.multiSet([
-      [STORAGE_KEYS.ACCESS_TOKEN, data.access_token],
-      [STORAGE_KEYS.REFRESH_TOKEN, data.refresh_token || ''],
-      [STORAGE_KEYS.EXPIRES_AT, expiresAt.toString()],
-    ]);
-    console.log('Token saved successfully');
-  } else {
-    console.error('No access token in response:', data);
+    const data = await response.json();
+    console.log('Token response:', data.error ? data : 'Token received');
+    
+    if (data.access_token) {
+      const expiresAt = (Date.now() + data.expires_in * 1000).toString();
+      await AsyncStorage.setItem(STORAGE_KEYS.ACCESS_TOKEN, data.access_token);
+      if (data.refresh_token) {
+        await AsyncStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, data.refresh_token);
+      }
+      await AsyncStorage.setItem(STORAGE_KEYS.EXPIRES_AT, expiresAt);
+      
+      console.log('Token saved successfully');
+      return true;
+    } else {
+      console.error('No access token in response:', data);
+      return false;
+    }
+  } catch (error) {
+    console.error('Error exchanging code for token:', error);
+    return false;
   }
 }
 
@@ -137,12 +142,15 @@ export async function getAccessToken(): Promise<string | null> {
     return null;
   }
   
-  // Check if token is expired
-  if (expiresAt && Date.now() > parseInt(expiresAt)) {
+  const isExpired = expiresAt && (Date.now() > parseInt(expiresAt));
+  
+  if (isExpired) {
+    console.log('Token expired, refreshing...');
     const refreshed = await refreshAccessToken();
     if (refreshed) {
       return await AsyncStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN);
     }
+    console.log('Token refresh failed');
     return null;
   }
   
@@ -151,7 +159,10 @@ export async function getAccessToken(): Promise<string | null> {
 
 async function refreshAccessToken(): Promise<boolean> {
   const refreshToken = await AsyncStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN);
-  if (!refreshToken) return false;
+  if (!refreshToken) {
+    console.log('No refresh token found');
+    return false;
+  }
 
   try {
     const response = await fetch(SPOTIFY_CONFIG.endpoints.token, {
@@ -169,13 +180,16 @@ async function refreshAccessToken(): Promise<boolean> {
     const data = await response.json();
     
     if (data.access_token) {
-      const expiresAt = Date.now() + data.expires_in * 1000;
-      await AsyncStorage.multiSet([
-        [STORAGE_KEYS.ACCESS_TOKEN, data.access_token],
-        [STORAGE_KEYS.EXPIRES_AT, expiresAt.toString()],
-      ]);
+      const expiresAt = (Date.now() + data.expires_in * 1000).toString();
+      await AsyncStorage.setItem(STORAGE_KEYS.ACCESS_TOKEN, data.access_token);
+      await AsyncStorage.setItem(STORAGE_KEYS.EXPIRES_AT, expiresAt);
+      if (data.refresh_token) {
+        // Spotify may return a new refresh token
+        await AsyncStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, data.refresh_token);
+      }
       return true;
     }
+    console.error('Failed to refresh token:', data);
     return false;
   } catch (error) {
     console.error('Token refresh error:', error);
